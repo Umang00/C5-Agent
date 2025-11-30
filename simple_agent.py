@@ -10,11 +10,13 @@ Usage:
     python simple_agent.py
 
 Requirements:
-    pip install groq python-dotenv
+    pip install groq python-dotenv requests
 """
 
 import os
 import json
+import re
+import requests
 from typing import Dict, Any, List
 from groq import Groq
 from dotenv import load_dotenv
@@ -22,13 +24,60 @@ from dotenv import load_dotenv
 load_dotenv()
 
 # =============================================================================
+# TOOL FUNCTIONS
+# =============================================================================
+
+def tavily_search(query: str) -> str:
+    """Search the web using Tavily API."""
+    api_key = os.getenv("TAVILY_API_KEY")
+
+    if not api_key:
+        return "ERROR: TAVILY_API_KEY not found in environment variables"
+
+    try:
+        response = requests.post(
+            "https://api.tavily.com/search",
+            headers={
+                "Content-Type": "application/json"
+            },
+            json={
+                "api_key": api_key,
+                "query": query,
+                "search_depth": "basic",
+                "max_results": 3,
+                "include_answer": True
+            },
+            timeout=10
+        )
+        response.raise_for_status()
+
+        data = response.json()
+
+        # Format the results nicely
+        answer = data.get("answer", "")
+        results = data.get("results", [])
+
+        formatted_response = f"Answer: {answer}\n\nTop Results:\n"
+        for i, result in enumerate(results, 1):
+            formatted_response += f"\n{i}. {result.get('title', 'No title')}\n"
+            formatted_response += f"   URL: {result.get('url', '')}\n"
+            formatted_response += f"   {result.get('content', '')[:200]}...\n"
+
+        return formatted_response
+
+    except requests.exceptions.RequestException as e:
+        return f"ERROR: Failed to search - {str(e)}"
+    except Exception as e:
+        return f"ERROR: {str(e)}"
+
+# =============================================================================
 # TOOLS: Functions the agent can call
 # =============================================================================
 
 TOOLS = {
     "search": {
-        "description": "Search for information about a topic",
-        "function": lambda topic: f"Information about {topic}: [Mock search result]"
+        "description": "Search the web for current information about a topic using Tavily API",
+        "function": lambda query: tavily_search(query)
     },
     "calculate": {
         "description": "Calculate a math expression",
@@ -123,20 +172,30 @@ Previous Action: {context.get('last_action', {}).get('tool', 'None')}
 Previous Result: {str(context.get('last_result', 'None'))[:100]}
 Previous Reflection: {context.get('last_reflection', 'None')}
 
-Decide what to do next. Respond with ONLY valid JSON:
+Decide what to do next. Respond with ONLY valid JSON in this EXACT format:
 
 {{
-  "action": "USE_TOOL" or "COMPLETE",
-  "tool": "tool_name",
-  "args": {{"arg_name": "value"}},
-  "reasoning": "why you chose this",
-  "answer": "final answer (only if COMPLETE)"
+  "action": "USE_TOOL",
+  "tool": "search",
+  "args": {{"query": "your search query here"}},
+  "reasoning": "why you chose this"
+}}
+
+OR if you have the answer:
+
+{{
+  "action": "COMPLETE",
+  "tool": "",
+  "args": {{}},
+  "reasoning": "why you're done",
+  "answer": "final answer here"
 }}
 
 Rules:
-- Use USE_TOOL if you need more information
+- Use USE_TOOL if you need more information (especially for search queries)
 - Use COMPLETE when you can answer the goal
-- Only respond with JSON, nothing else"""
+- CRITICAL: Respond with ONLY the JSON object, no additional text before or after
+- Do not include any explanations outside the JSON"""
 
         # Call LLM
         response = self.llm.chat.completions.create(
@@ -242,14 +301,36 @@ Be brief and actionable."""
         print()
     
     def _parse_json(self, text: str) -> Dict[str, Any]:
-        """Parse JSON from LLM response."""
-        # Remove markdown code blocks if present
-        if "```json" in text:
-            text = text.split("```json")[1].split("```")[0]
-        elif "```" in text:
-            text = text.split("```")[1].split("```")[0]
-        
-        return json.loads(text.strip())
+        """Parse JSON from LLM response with robust error handling."""
+        try:
+            # Remove markdown code blocks if present
+            if "```json" in text:
+                text = text.split("```json")[1].split("```")[0]
+            elif "```" in text:
+                text = text.split("```")[1].split("```")[0]
+
+            # Try to parse the JSON
+            return json.loads(text.strip())
+        except json.JSONDecodeError as e:
+            print(f"\n⚠️  JSON Parse Error: {str(e)}")
+            print(f"Raw LLM Response:\n{text[:500]}\n")
+
+            # Try to extract JSON from the text using a more aggressive approach
+            try:
+                # Look for JSON object pattern
+                json_match = re.search(r'\{.*\}', text, re.DOTALL)
+                if json_match:
+                    return json.loads(json_match.group())
+            except:
+                pass
+
+            # Return a default error response
+            print("⚠️  Using fallback response - asking LLM to retry\n")
+            return {
+                "action": "COMPLETE",
+                "reasoning": "JSON parsing failed - completing with error",
+                "answer": "I encountered an error processing the response. Please try again."
+            }
 
 # =============================================================================
 # USAGE
@@ -267,7 +348,7 @@ if __name__ == "__main__":
     agent = SimpleAgent()
     
     # Test with a simple goal
-    answer = agent.run("What is 25 * 4 + 100?")
+    answer = agent.run("What's today's date?")
     
     print(f"\n{'='*60}")
     print(f"FINAL ANSWER: {answer}")

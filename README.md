@@ -9,20 +9,23 @@ A minimal, extensible AI agent implementation using the SENSE-PLAN-ACT-OBSERVE-R
 ### 1. Install Dependencies
 
 ```bash
-pip install groq python-dotenv
+pip install groq python-dotenv requests
 ```
 
-### 2. Setup API Key
+### 2. Setup API Keys
 
 ```bash
 # Copy the example environment file
 cp env.example .env
 
-# Edit .env and add your Groq Cloud API key
+# Edit .env and add your API keys
 # GROQ_API_KEY=gsk-your-actual-key-here
+# TAVILY_API_KEY=tvly-your-actual-key-here
 ```
 
-Get your API key at: [console.groq.com/keys](https://console.groq.com/keys)
+Get your API keys at:
+- **Groq Cloud**: [console.groq.com/keys](https://console.groq.com/keys)
+- **Tavily**: [tavily.com](https://tavily.com)
 
 ### 3. Run the Agent
 
